@@ -26,7 +26,7 @@ export enum DotenvError {
     Missing(String)                                    // name
     Empty(String)                                      // name
     Invalid(String, String)                            // name, what was expected
-    ProcessWriteUnsupported                            // the standard library cannot change the process environment
+    ProcessWrite(String)                               // the process environment refused a variable: why
     Several(Vec<DotenvError>)                          // strict loading reports every finding
 }
 
@@ -62,9 +62,7 @@ fn describe(out: *String, error: *DotenvError) {
         case DotenvError.Missing(name) { sentence(out, &name, " is not set") }
         case DotenvError.Empty(name) { sentence(out, &name, " is empty") }
         case DotenvError.Invalid(name, expected) { twoParts(out, &name, " is not ", &expected) }
-        case DotenvError.ProcessWriteUnsupported {
-            out.append("this standard library cannot change the environment of the process")
-        }
+        case DotenvError.ProcessWrite(reason) { out.append(&reason) }
         case DotenvError.Several(all) { describeAll(out, &all) }
     }
 }

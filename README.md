@@ -129,14 +129,20 @@ error, references nest 32 deep at most, and an expanded value is at most 1 MiB (
 
 ## Writing the process environment
 
-`settings.applyToProcess()` returns `ProcessWriteUnsupported`: the released standard library cannot change the
-environment of a running process yet. Read settings from the `Settings` value, and give a child process its variables
-from `names` and `get`.
+`settings.applyToProcess()` writes the settings that came from files into the environment of the running process and
+returns how many. Later reads and child processes started afterwards see them. It needs std 2.0.0 or later.
+
+- A setting the environment had the last word on is not written.
+- Any other variable of the same name is replaced, also one that the loading did not look at (`Base.Empty` or given
+  values as the base).
+- A refused write returns `ProcessWrite` with the reason. What was written before it stays.
+- On Linux the standard library keeps its own table: a linked C library does not see the changes.
 
 ## Security
 
 - Keep `.env` files with secrets out of version control; commit a `.env.example` with names only.
-- A `.env` file cannot replace what the process was started with unless `overrideBase` is set.
+- A `.env` file cannot replace what the process was started with unless `overrideBase` is set, or you write settings
+  loaded over another base into the process.
 - Load files only from directories you trust, and do not take a path from a request.
 - Errors name files, lines and settings. They never hold a value or a line of a file.
 - Names are shown. Quote a secret that spans lines, or a piece of it can be read as a name.

@@ -9,7 +9,10 @@ from "std/testing" import assert
 from "error" import DotenvError
 from "base" import Base
 from "values" import asBool, asInt, asFloat, asMillis, asList
-from "process" import processCanBeWritten, writeProcess
+from "process" import writeProcess
+#if test
+from "process" import processValue, removeProcess
+#endif
 
 export enum Origin {
     Base              // the environment of the process, or what was given in its place
@@ -141,17 +144,18 @@ export class Settings {
         return Result.Ok(asList(&text, separator))
     }
 
-    /// Writes the settings that came from files into the environment of this process and returns how many. With the standard
-    /// library releases so far this fails with `ProcessWriteUnsupported`; give a child its variables with `names` and `get`.
+    /// Writes the settings that came from files into the environment of this process and returns how many. A variable that
+    /// is already there is replaced; settings the environment had the last word on are left alone. It stops at the first
+    /// failure, and what was written before it stays.
     fn applyToProcess(self) -> Result<usize, DotenvError> {
-        if !processCanBeWritten() { return Result.Err(DotenvError.ProcessWriteUnsupported) }
         local written: usize = 0
         for i in 0..self.items.length() {
             local item: *Setting = self.items.get(i)
             switch item.origin {
                 case Origin.Base {}
                 case Origin.File(file, line) {
-                    if !writeProcess(&item.name, &item.value) { return Result.Err(DotenvError.ProcessWriteUnsupported) }
+                    local failed: Option<String> = writeProcess(&item.name, &item.value)
+                    if failed.isSome() { return Result.Err(DotenvError.ProcessWrite(failed.unwrap())) }
                     written++
                 }
             }
@@ -240,11 +244,24 @@ fn message<V>(result: Result<V, DotenvError>) -> String {
     assert!(s.names().length() == 6 && s.has(&port) && !s.has(&none))
 }
 
-@test fn writingTheProcessIsReportedAsUnsupported() {
-    local s: Settings = sample()
-    if !processCanBeWritten() {
-        assert!(message(s.applyToProcess()).contains("cannot change the environment"))
-    }
+@test fn writingTheProcessTakesTheFileSettings() {
+    local s: Settings = Settings(Base.Empty)
+    s.files.push(String(".env"))
+    local written: String = String("XL_ENV_TEST_WRITTEN")
+    local kept: String = String("XL_ENV_TEST_KEPT")
+    s.add(Setting { name: written.clone(), value: String("1"), origin: Origin.File(0, 1), inFile: true })
+    s.add(Setting { name: kept.clone(), value: String("2"), origin: Origin.Base, inFile: true })
+    assert!(s.applyToProcess().unwrap() == 1)
+    assert!(processValue(&written).unwrap().equals("1") && processValue(&kept).isNone())
+    removeProcess(&written)
+}
+
+@test fn aRefusedWriteNamesTheSettingOnly() {
+    local s: Settings = Settings(Base.Empty)
+    s.files.push(String(".env"))
+    s.add(Setting { name: String("A=B"), value: String("secret"), origin: Origin.File(0, 1), inFile: true })
+    local text: String = message(s.applyToProcess())
+    assert!(text.contains("a variable name has `=`") && !text.contains("secret"))
 }
 
 #endif

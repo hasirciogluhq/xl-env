@@ -1,19 +1,27 @@
-// The one place that touches std/os/env. It uses `get` alone, which every release of the standard library has. No released
-// version can change the environment of the running process yet; when one does, `processCanBeWritten` and `writeProcess`
-// are what changes.
-from "std/os/env" import get
+// The one place that touches std/os/env. Writing needs a standard library with `set`, which came with std 2.0.0.
+from "std/os/env" import get, set
+#if test
+from "std/os/env" import remove
+#endif
 from "std/str/string" import String
 from "std/collections/option" import Option
+from "std/collections/result" import Result
 
 export fn processValue(name: *String) -> Option<String> {
     return get(name)
 }
 
-export fn processCanBeWritten() -> bool {
-    return false
+/// Sets a variable of this process. None on success, else why it failed, in words that do not hold the value.
+export fn writeProcess(name: *String, value: *String) -> Option<String> {
+    switch set(name, value) {
+        case Result.Ok(had) { return Option.None }
+        case Result.Err(error) { return Option.Some(error.message()) }
+    }
 }
 
-/// Sets a variable of this process; false when it cannot be done.
-export fn writeProcess(name: *String, value: *String) -> bool {
-    return false
+#if test
+/// Tests undo what they wrote with this.
+export fn removeProcess(name: *String) {
+    remove(name).isOk()
 }
+#endif
