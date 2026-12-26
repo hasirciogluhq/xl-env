@@ -64,7 +64,7 @@ export fn loadWith(options: *Options, sink: Sink) -> Result<Settings, DotenvErro
             local from_: *Definition = definitions.all.get(r.definition as usize)
             origin = Origin.File(from_.file, from_.line)
         }
-        settings.add(Setting { name: r.name.clone(), value: r.value.clone(), origin: origin })
+        settings.add(Setting { name: r.name.clone(), value: r.value.clone(), origin: origin, inFile: true })
     }
     // Expected names that only the base has are settings too.
     for i in 0..expected.length() {
@@ -72,7 +72,7 @@ export fn loadWith(options: *Options, sink: Sink) -> Result<Settings, DotenvErro
         if settings.index.containsKey(name.clone()) { continue }
         local given: Option<String> = options.base.lookup(name)
         if given.isSome() {
-            settings.add(Setting { name: name.clone(), value: given.unwrap(), origin: Origin.Base })
+            settings.add(Setting { name: name.clone(), value: given.unwrap(), origin: Origin.Base, inFile: false })
         }
     }
 

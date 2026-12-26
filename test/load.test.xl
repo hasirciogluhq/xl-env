@@ -4,7 +4,7 @@ from "std/str/string" import String
 from "std/collections/vec" import Vec
 from "std/collections/result" import Result
 from "std/io/fs" import fsWrite, fsRemove
-from "../src/index" import load, loadWith, options, dotenv, forMode, Options, Settings, Sink, Verbosity, Base, DotenvError
+from "../src/index" import load, loadWith, options, dotenv, forMode, compare, Options, Settings, Sink, Verbosity, Base, DotenvError
 
 fn s(text: str) -> String {
     return String(text)
@@ -82,6 +82,11 @@ fn theBaseWins(t: *T) {
     expectEqStr(t, value(&kept, "TOKEN").asStr(), "from-base")
     local token = s("TOKEN")
     expectEqStr(t, kept.origin(&token).unwrap().asStr(), "the environment")
+    // The name is still one a file sets, so it counts in a comparison.
+    local expected = Vec<String>()
+    expected.push(s("OTHER"))
+    local difference = compare(&kept, &expected)
+    expectEqUInt(t, difference.unknown.length(), 1)
     wanted.overrideBase = true
     local overridden = load(&wanted).unwrap()
     expectEqStr(t, value(&overridden, "TOKEN").asStr(), "from-file")

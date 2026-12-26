@@ -97,12 +97,7 @@ export fn compare(settings: *Settings, expected: *Vec<String>) -> Difference {
     }
     for i in 0..settings.items.length() {
         local item: *Setting = settings.items.get(i)
-        switch item.origin {
-            case Origin.Base {}
-            case Origin.File(file, line) {
-                if !contains(expected, &item.name) { out.unknown.push(item.name.clone()) }
-            }
-        }
+        if item.inFile && !contains(expected, &item.name) { out.unknown.push(item.name.clone()) }
     }
     return out
 }
@@ -122,7 +117,7 @@ fn sample() -> Settings {
     local names: [str; 4] = ["URL", "PORT", "FLAG", "EMPTY"]
     local values: [str; 4] = ["postgres://s3cret", "90000", "s3cret", ""]
     for i in 0..4 {
-        settings.add(Setting { name: String(names[i]), value: String(values[i]), origin: Origin.File(0, 1) })
+        settings.add(Setting { name: String(names[i]), value: String(values[i]), origin: Origin.File(0, 1), inFile: true })
     }
     return settings
 }

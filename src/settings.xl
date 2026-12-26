@@ -20,6 +20,7 @@ export struct Setting {
     name: String
     value: String
     origin: Origin
+    inFile: bool      // a file sets the name, also when the environment has the last word
 }
 
 export class Settings {
@@ -184,7 +185,7 @@ fn sample() -> Settings {
     local names: [str; 6] = ["FLAG", "PORT", "RATIO", "WAIT", "HOSTS", "EMPTY"]
     local values: [str; 6] = ["yes", "8080", "0.5", "2s", "a, b", ""]
     for i in 0..6 {
-        settings.add(Setting { name: String(names[i]), value: String(values[i]), origin: Origin.File(0, (i + 1) as u32) })
+        settings.add(Setting { name: String(names[i]), value: String(values[i]), origin: Origin.File(0, (i + 1) as u32), inFile: true })
     }
     return settings
 }
