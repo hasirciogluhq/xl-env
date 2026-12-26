@@ -96,10 +96,18 @@ fn addFile(definitions: *Definitions, document: *Document, file: u32, path: *Str
     }
 }
 
-/// The expected names of the options, with those of the example file.
+/// Adds `name` unless it is there already.
+fn addName(names: *Vec<String>, seen: *HashMap<String, bool>, name: *String) {
+    if seen.containsKey(name.clone()) { return }
+    seen.put(name.clone(), true)
+    names.push(name.clone())
+}
+
+/// The expected names of the options, with those of the example file, each once.
 fn expectedNames(options: *Options) -> Result<Vec<String>, DotenvError> {
     local out: Vec<String> = Vec<String>()
-    for i in 0..options.expected.length() { out.push(options.expected.get(i).clone()) }
+    local seen: HashMap<String, bool> = HashMap<String, bool>()
+    for i in 0..options.expected.length() { addName(&out, &seen, options.expected.get(i)) }
     if options.example.length() == 0 { return Result.Ok(out) }
     local content: Option<String> = readLimited(&options.example, options.maxFileBytes)?
     if content.isNone() { return Result.Err(DotenvError.MissingFile(options.example.clone())) }
@@ -109,7 +117,7 @@ fn expectedNames(options: *Options) -> Result<Vec<String>, DotenvError> {
         if p.isFatal() { return Result.Err(DotenvError.Syntax(options.example.clone(), p.line, p.kind)) }
     }
     if document.entries.length() > options.maxEntries { return Result.Err(DotenvError.TooMany(options.example.clone())) }
-    for e in document.entries { out.push(e.name.clone()) }
+    for e in document.entries { addName(&out, &seen, &e.name) }
     return Result.Ok(out)
 }
 

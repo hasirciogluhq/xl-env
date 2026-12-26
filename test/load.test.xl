@@ -204,6 +204,11 @@ fn theExampleNamesWhatIsExpected(t: *T) {
     wanted.example = s("xlenv-m.example")
     wanted.base = given("FROM_BASE=yes")
     wanted.strict = true
+    wanted.expect(s("A"))
+    wanted.expect(s("LOST"))
+    wanted.expect(s("LOST"))
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-m.env:2: B is not an expected setting\nLOST is not set")
+    wanted.expected = Vec<String>()
     expectEqStr(t, refusal(&wanted).asStr(), "xlenv-m.env:2: B is not an expected setting")
     wanted.strict = false
     local settings = load(&wanted).unwrap()

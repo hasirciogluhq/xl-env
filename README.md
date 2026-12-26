@@ -139,6 +139,7 @@ from `names` and `get`.
 - A `.env` file cannot replace what the process was started with unless `overrideBase` is set.
 - Load files only from directories you trust, and do not take a path from a request.
 - Errors name files, lines and settings. They never hold a value or a line of a file.
+- Names are shown. Quote a secret that spans lines, or a piece of it can be read as a name.
 
 ## Modules
 
