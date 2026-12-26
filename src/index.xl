@@ -1,5 +1,13 @@
 // xl-env: settings from `.env` files and the process environment.
-export * from "parser"
-export * from "error"
+//
+//     local wanted: Options = dotenv()                     // `.env`, when it is there
+//     local settings: Settings = load(&wanted)?
+//     local port = settings.integerOr(&String("PORT"), 8080)?
+export { load, loadWith } from "loader"
+export { Options, EnvFile, Verbosity, Sink, options, dotenv, forMode } from "options"
+export { Settings, Setting, Origin } from "settings"
+export { Kind, Rule, Difference, required, optional, verify, compare } from "check"
 export { Base } from "base"
+export * from "error"
+export * from "parser"
 export { DEPTH_LIMIT, VALUE_LIMIT, TOTAL_LIMIT } from "resolve"

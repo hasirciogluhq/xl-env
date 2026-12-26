@@ -1,0 +1,109 @@
+// What a value means as a boolean, a number, a duration or a list. Pure.
+from "std/str/string" import String, split
+from "std/str/num" import toI64, toF64
+from "std/collections/vec" import Vec
+from "std/collections/option" import Option
+from "std/testing" import assert
+
+/// `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, in any ASCII case.
+export fn asBool(text: *String) -> Option<bool> {
+    if isAnyOf(text, "true", "1", "yes", "on") { return Option.Some(true) }
+    if isAnyOf(text, "false", "0", "no", "off") { return Option.Some(false) }
+    return Option.None
+}
+
+fn isAnyOf(text: *String, a: str, b: str, c: str, d: str) -> bool {
+    return text.equalsIgnoreCase(a) || text.equalsIgnoreCase(b) || text.equalsIgnoreCase(c) || text.equalsIgnoreCase(d)
+}
+
+/// A decimal integer with an optional leading `-`.
+export fn asInt(text: *String) -> Option<i64> {
+    local n: i64 = 0
+    return toI64(text, &n) ? Option.Some(n) : Option.None
+}
+
+export fn asFloat(text: *String) -> Option<f64> {
+    local x: f64 = 0.0
+    return toF64(text, &x) ? Option.Some(x) : Option.None
+}
+
+/// Milliseconds of a duration such as `250ms`, `30s`, `5m`, `1h30m` or `2d`: whole numbers, each with its unit.
+export fn asMillis(text: *String) -> Option<i64> {
+    local i: usize = 0
+    local total: i64 = 0
+    local n: usize = text.length()
+    if n == 0 { return Option.None }
+    while i < n {
+        local amount: i64 = 0
+        local start: usize = i
+        while i < n && text.at(i) >= b'0' && text.at(i) <= b'9' {
+            // Far below the overflow of the multiplications that follow.
+            if amount > 1000000000000 { return Option.None }
+            amount = amount * 10 + (text.at(i) - b'0') as i64
+            i++
+        }
+        if i == start || i == n { return Option.None }
+        local unit: i64 = 0
+        if text.at(i) == b'm' && i + 1 < n && text.at(i + 1) == b's' {
+            unit = 1
+            i += 2
+        } else {
+            local c: u8 = text.at(i)
+            if c == b's' { unit = 1000 }
+            if c == b'm' { unit = 60000 }
+            if c == b'h' { unit = 3600000 }
+            if c == b'd' { unit = 86400000 }
+            i++
+        }
+        if unit == 0 || amount > (9223372036854775807 - total) / unit { return Option.None }
+        total += amount * unit
+    }
+    return Option.Some(total)
+}
+
+/// The items between occurrences of `separator`, each without the blanks around it; an empty text gives none. Panics when
+/// `separator` is empty.
+export fn asList(text: *String, separator: str) -> Vec<String> {
+    local out: Vec<String> = Vec<String>()
+    if text.length() == 0 { return out }
+    local parts: Vec<String> = split(text.asStr(), separator)
+    for i in 0..parts.length() { out.push(parts.get(i).trim()) }
+    return out
+}
+
+@test fn booleanWords() {
+    local yes: String = String("On")
+    local no: String = String("FALSE")
+    local other: String = String("2")
+    assert!(asBool(&yes).unwrapOr(false) && !asBool(&no).unwrapOr(true) && asBool(&other).isNone())
+}
+
+@test fn numbers() {
+    local good: String = String("-7")
+    local bad: String = String("7 ")
+    local half: String = String("0.5")
+    assert!(asInt(&good).unwrapOr(0) == -7 && asInt(&bad).isNone())
+    assert!(asFloat(&half).unwrapOr(0.0) == 0.5 && asFloat(&bad).isNone())
+}
+
+@test fn durations() {
+    local cases: [str; 6] = ["250ms", "30s", "5m", "1h30m", "2d", "0s"]
+    local millis: [i64; 6] = [250, 30000, 300000, 5400000, 172800000, 0]
+    for i in 0..6 {
+        local text: String = String(cases[i])
+        assert!(asMillis(&text).unwrapOr(-1) == millis[i])
+    }
+    local refused: [str; 7] = ["", "10", "s", "1.5s", "1x", "99999999999999999999s", "999999999999d"]
+    for i in 0..7 {
+        local text: String = String(refused[i])
+        assert!(asMillis(&text).isNone())
+    }
+}
+
+@test fn lists() {
+    local text: String = String(" a, b ,,c")
+    local items: Vec<String> = asList(&text, ",")
+    assert!(items.length() == 4 && items.get(1).equals("b") && items.get(2).equals(""))
+    local empty: String = String()
+    assert!(asList(&empty, ",").length() == 0)
+}

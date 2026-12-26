@@ -1,0 +1,163 @@
+// One check of all settings a program needs, and the comparison with a list of expected names such as a `.env.example`.
+from "std/str/string" import String
+from "std/collections/vec" import Vec
+from "std/collections/option" import Option
+from "std/testing" import assert
+from "error" import DotenvError
+from "base" import Base
+from "settings" import Settings, Setting, Origin
+from "values" import asBool, asInt, asFloat, asMillis
+
+export enum Kind {
+    Text
+    Boolean
+    Integer
+    IntegerIn(i64, i64)    // least and most, both included
+    Float
+    Duration
+}
+
+export struct Rule {
+    name: String
+    kind: Kind
+    required: bool
+}
+
+/// A setting that must be there, not empty, and of the kind.
+export fn required(name: String, kind: Kind) -> Rule {
+    return Rule { name: name, kind: kind, required: true }
+}
+
+/// A setting that may be missing or empty, and else must be of the kind.
+export fn optional(name: String, kind: Kind) -> Rule {
+    return Rule { name: name, kind: kind, required: false }
+}
+
+/// Every rule the settings break, in the order of the rules; empty when all hold.
+export fn verify(settings: *Settings, rules: *Vec<Rule>) -> Vec<DotenvError> {
+    local out: Vec<DotenvError> = Vec<DotenvError>()
+    for i in 0..rules.length() {
+        local rule: *Rule = rules.get(i)
+        local found: Option<String> = settings.get(&rule.name)
+        if found.isNone() {
+            if rule.required { out.push(DotenvError.Missing(rule.name.clone())) }
+            continue
+        }
+        local value: String = found.unwrap()
+        if value.length() == 0 {
+            if rule.required { out.push(DotenvError.Empty(rule.name.clone())) }
+            continue
+        }
+        checkKind(&out, &rule.name, rule.kind, &value)
+    }
+    return out
+}
+
+fn checkKind(out: *Vec<DotenvError>, name: *String, kind: Kind, value: *String) {
+    switch kind {
+        case Kind.Text {}
+        case Kind.Boolean {
+            if asBool(value).isNone() { out.push(invalid(name, "a boolean")) }
+        }
+        case Kind.Integer {
+            if asInt(value).isNone() { out.push(invalid(name, "an integer")) }
+        }
+        case Kind.IntegerIn(least, most) {
+            local number: Option<i64> = asInt(value)
+            if number.isNone() {
+                out.push(invalid(name, "an integer"))
+            } else {
+                local n: i64 = number.unwrap()
+                if n < least || n > most { out.push(invalid(name, "in the allowed range")) }
+            }
+        }
+        case Kind.Float {
+            if asFloat(value).isNone() { out.push(invalid(name, "a number")) }
+        }
+        case Kind.Duration {
+            if asMillis(value).isNone() { out.push(invalid(name, "a duration")) }
+        }
+    }
+}
+
+fn invalid(name: *String, expected: str) -> DotenvError {
+    return DotenvError.Invalid(name.clone(), String(expected))
+}
+
+export struct Difference {
+    missing: Vec<String>    // expected and set nowhere
+    unknown: Vec<String>    // set by a file and not expected
+}
+
+/// How the settings differ from the `expected` names, for example those of a `.env.example`.
+export fn compare(settings: *Settings, expected: *Vec<String>) -> Difference {
+    local out: Difference = Difference { missing: Vec<String>(), unknown: Vec<String>() }
+    for i in 0..expected.length() {
+        if !settings.has(expected.get(i)) { out.missing.push(expected.get(i).clone()) }
+    }
+    for i in 0..settings.items.length() {
+        local item: *Setting = settings.items.get(i)
+        switch item.origin {
+            case Origin.Base {}
+            case Origin.File(file, line) {
+                if !contains(expected, &item.name) { out.unknown.push(item.name.clone()) }
+            }
+        }
+    }
+    return out
+}
+
+fn contains(names: *Vec<String>, name: *String) -> bool {
+    for i in 0..names.length() {
+        if names.get(i).equals(name) { return true }
+    }
+    return false
+}
+
+#if test
+
+fn sample() -> Settings {
+    local settings: Settings = Settings(Base.Empty)
+    settings.files.push(String(".env"))
+    local names: [str; 4] = ["URL", "PORT", "FLAG", "EMPTY"]
+    local values: [str; 4] = ["postgres://s3cret", "90000", "s3cret", ""]
+    for i in 0..4 {
+        settings.add(Setting { name: String(names[i]), value: String(values[i]), origin: Origin.File(0, 1) })
+    }
+    return settings
+}
+
+@test fn allBrokenRulesAreReportedAtOnce() {
+    local settings: Settings = sample()
+    local rules: Vec<Rule> = Vec<Rule>()
+    rules.push(required(String("URL"), Kind.Text))
+    rules.push(required(String("PORT"), Kind.IntegerIn(1, 65535)))
+    rules.push(required(String("FLAG"), Kind.Boolean))
+    rules.push(required(String("EMPTY"), Kind.Text))
+    rules.push(required(String("NONE"), Kind.Integer))
+    rules.push(optional(String("LATER"), Kind.Duration))
+    rules.push(optional(String("EMPTY"), Kind.Float))
+    rules.push(optional(String("FLAG"), Kind.Float))
+    rules.push(optional(String("FLAG"), Kind.Duration))
+    rules.push(optional(String("FLAG"), Kind.Integer))
+    local all: DotenvError = DotenvError.Several(verify(&settings, &rules))
+    local text: String = all.message()
+    assert!(text.equals("PORT is not in the allowed range\nFLAG is not a boolean\nEMPTY is empty\nNONE is not set\nFLAG is not a number\nFLAG is not a duration\nFLAG is not an integer"))
+    assert!(!text.contains("s3cret"))
+}
+
+@test fn noRulesNoFindings() {
+    local settings: Settings = sample()
+    local rules: Vec<Rule> = Vec<Rule>()
+    assert!(verify(&settings, &rules).length() == 0)
+}
+
+@test fn expectedNamesAreCompared() {
+    local settings: Settings = sample()
+    local expected: Vec<String> = String("URL,PORT,NONE").split(",")
+    local difference: Difference = compare(&settings, &expected)
+    assert!(difference.missing.length() == 1 && difference.missing.get(0).equals("NONE"))
+    assert!(difference.unknown.length() == 2 && difference.unknown.get(0).equals("FLAG"))
+}
+
+#endif

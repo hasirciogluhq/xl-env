@@ -1,0 +1,155 @@
+// Loading: reads the files of the options in order, applies the precedence and the strict rules and tells the sink what it
+// did. The parsing, the resolution and the settings are in their own modules.
+from "std/str/string" import String
+from "std/collections/vec" import Vec
+from "std/collections/option" import Option
+from "std/collections/result" import Result
+from "std/collections/hashmap" import HashMap
+from "error" import DotenvError, place, problemText
+from "parser" import parse, Document, Entry, Problem, ProblemKind, Quote
+from "resolve" import Definitions, Resolved, Definition, resolve
+from "settings" import Settings, Setting, Origin
+from "options" import Options, EnvFile, Verbosity, Sink
+from "file" import readLimited
+
+struct NoSink { unused: u8 }
+
+impl Sink for NoSink {
+    fn write(self, message: *String) { }
+}
+
+/// The settings of the options. The first failure is the error; strict loading reports all it finds as `Several`.
+export fn load(options: *Options) -> Result<Settings, DotenvError> {
+    local none: NoSink = NoSink { unused: 0 }
+    return loadWith(options, none)
+}
+
+/// Like `load`, telling `sink` what happens as `options.verbosity` asks.
+export fn loadWith(options: *Options, sink: Sink) -> Result<Settings, DotenvError> {
+    local definitions: Definitions = Definitions()
+    local paths: Vec<String> = Vec<String>()
+    local findings: Vec<DotenvError> = Vec<DotenvError>()
+    for i in 0..options.files.length() {
+        local wanted: *EnvFile = options.files.get(i)
+        local content: Option<String> = readLimited(&wanted.path, options.maxFileBytes)?
+        if content.isNone() {
+            if wanted.required { return Result.Err(DotenvError.MissingFile(wanted.path.clone())) }
+            if options.verbosity == Verbosity.Verbose { say(sink, "not found: ", &wanted.path) }
+            continue
+        }
+        local text: String = content.unwrap()
+        local document: Document = parse(&text)
+        if document.entries.length() > options.maxEntries { return Result.Err(DotenvError.TooMany(wanted.path.clone())) }
+        if options.verbosity != Verbosity.Quiet { say(sink, "read ", &wanted.path) }
+        for p in document.problems {
+            local syntax: DotenvError = DotenvError.Syntax(wanted.path.clone(), p.line, p.kind)
+            if p.isFatal() { return Result.Err(syntax) }
+            if options.strict {
+                findings.push(syntax)
+            } else if options.verbosity != Verbosity.Quiet {
+                sayAt(sink, &wanted.path, p.line, problemText(p.kind))
+            }
+        }
+        addFile(&definitions, &document, paths.length() as u32, &wanted.path, options, &findings)
+        paths.push(wanted.path.clone())
+    }
+
+    local expected: Vec<String> = expectedNames(options)?
+    local resolved: Vec<Resolved> = resolve(&definitions, &options.base, options.overrideBase, &paths)?
+    local settings: Settings = Settings(options.base.clone())
+    for i in 0..paths.length() { settings.files.push(paths.get(i).clone()) }
+    for r in resolved {
+        local origin: Origin = Origin.Base
+        if r.definition >= 0 {
+            local from_: *Definition = definitions.all.get(r.definition as usize)
+            origin = Origin.File(from_.file, from_.line)
+        }
+        settings.add(Setting { name: r.name.clone(), value: r.value.clone(), origin: origin })
+    }
+    // Expected names that only the base has are settings too.
+    for i in 0..expected.length() {
+        local name: *String = expected.get(i)
+        if settings.index.containsKey(name.clone()) { continue }
+        local given: Option<String> = options.base.lookup(name)
+        if given.isSome() {
+            settings.add(Setting { name: name.clone(), value: given.unwrap(), origin: Origin.Base })
+        }
+    }
+
+    if options.strict && expected.length() > 0 { compareStrictly(&findings, &definitions, &settings, &expected, &paths) }
+    if findings.length() > 0 { return Result.Err(DotenvError.Several(findings)) }
+    if options.verbosity == Verbosity.Verbose { describe(sink, &settings) }
+    return Result.Ok(settings)
+}
+
+/// Adds the entries of one file; in strict loading a name set twice in it is a finding.
+fn addFile(definitions: *Definitions, document: *Document, file: u32, path: *String, options: *Options,
+          findings: *Vec<DotenvError>) {
+    local inThisFile: HashMap<String, bool> = HashMap<String, bool>()
+    for e in document.entries {
+        if inThisFile.containsKey(e.name.clone()) && options.strict {
+            findings.push(DotenvError.Duplicate(path.clone(), e.line, e.name.clone()))
+        }
+        inThisFile.put(e.name.clone(), true)
+        local expands: bool = options.expand && (e.quote == Quote.None || e.quote == Quote.Double)
+        definitions.add(e.name.clone(), e.value.clone(), file, e.line, expands)
+    }
+}
+
+/// The expected names of the options, with those of the example file.
+fn expectedNames(options: *Options) -> Result<Vec<String>, DotenvError> {
+    local out: Vec<String> = Vec<String>()
+    for i in 0..options.expected.length() { out.push(options.expected.get(i).clone()) }
+    if options.example.length() == 0 { return Result.Ok(out) }
+    local content: Option<String> = readLimited(&options.example, options.maxFileBytes)?
+    if content.isNone() { return Result.Err(DotenvError.MissingFile(options.example.clone())) }
+    local text: String = content.unwrap()
+    local document: Document = parse(&text)
+    for p in document.problems {
+        if p.isFatal() { return Result.Err(DotenvError.Syntax(options.example.clone(), p.line, p.kind)) }
+    }
+    if document.entries.length() > options.maxEntries { return Result.Err(DotenvError.TooMany(options.example.clone())) }
+    for e in document.entries { out.push(e.name.clone()) }
+    return Result.Ok(out)
+}
+
+/// The findings of strict loading against the expected names: unknown names of the files, then missing ones.
+fn compareStrictly(findings: *Vec<DotenvError>, definitions: *Definitions, settings: *Settings, expected: *Vec<String>,
+                   paths: *Vec<String>) {
+    local known: HashMap<String, bool> = HashMap<String, bool>()
+    for i in 0..expected.length() { known.put(expected.get(i).clone(), true) }
+    for i in 0..definitions.order.length() {
+        local name: *String = definitions.order.get(i)
+        if known.containsKey(name.clone()) { continue }
+        local at: usize = *definitions.latest.get(name.clone()).unwrap()
+        local unknown: *Definition = definitions.all.get(at)
+        findings.push(DotenvError.Unknown(paths.get(unknown.file as usize).clone(), unknown.line, name.clone()))
+    }
+    for i in 0..expected.length() {
+        local name: *String = expected.get(i)
+        if !settings.has(name) { findings.push(DotenvError.Missing(name.clone())) }
+    }
+}
+
+fn say(sink: Sink, what: str, subject: *String) {
+    local message: String = String(what)
+    message.append(subject)
+    sink.write(&message)
+}
+
+fn sayAt(sink: Sink, path: *String, line: u32, what: str) {
+    local message: String = String()
+    place(&message, path, line)
+    message.append(what)
+    sink.write(&message)
+}
+
+fn describe(sink: Sink, settings: *Settings) {
+    local names: Vec<String> = settings.names()
+    for i in 0..names.length() {
+        local message: String = names.get(i).clone()
+        message.append(" from ")
+        message.append(settings.origin(names.get(i)).unwrap())
+        sink.write(&message)
+    }
+}

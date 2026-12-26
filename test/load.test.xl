@@ -1,0 +1,276 @@
+// Loading real files through the public API. The files are written in the current directory and removed again.
+from "std/testing" import Suite, T, suiteInit, test, suiteRun, expectTrue, expectEqUInt, expectEqStr
+from "std/str/string" import String
+from "std/collections/vec" import Vec
+from "std/collections/result" import Result
+from "std/io/fs" import fsWrite, fsRemove
+from "../src/index" import load, loadWith, options, dotenv, forMode, Options, Settings, Sink, Verbosity, Base, DotenvError
+
+fn s(text: str) -> String {
+    return String(text)
+}
+
+fn write(path: str, content: str) {
+    local name: String = s(path)
+    fsWrite(name.cstr(), content)
+}
+
+fn erase(path: str) {
+    local name: String = s(path)
+    fsRemove(name.cstr())
+}
+
+/// Options that read `path` over nothing, so that the environment of the test does not show.
+fn alone(path: str) -> Options {
+    local out: Options = options()
+    out.base = Base.Empty
+    out.file(s(path))
+    return out
+}
+
+fn given(entry: str) -> Base {
+    local entries: Vec<String> = Vec<String>()
+    entries.push(s(entry))
+    return Base.Values(entries)
+}
+
+fn value(settings: *Settings, name: str) -> String {
+    local key: String = s(name)
+    return settings.get(&key).unwrapOr(s("<unset>"))
+}
+
+/// The message of a load that must fail; "loaded" when it did not.
+fn refusal(wanted: *Options) -> String {
+    switch load(wanted) {
+        case Result.Ok(settings) { return s("loaded") }
+        case Result.Err(error) { return error.message() }
+    }
+}
+
+class Messages {
+    all: String
+    fn init(self) { self.all = String() }
+}
+
+impl Sink for Messages {
+    fn write(self, message: *String) {
+        self.all.append(message)
+        self.all.push(b'\n')
+    }
+}
+
+fn laterFilesWin(t: *T) {
+    write("xlenv-a.env", "A=1\nB=1\n")
+    write("xlenv-b.env", "B=2\n")
+    defer erase("xlenv-a.env")
+    defer erase("xlenv-b.env")
+    local wanted = alone("xlenv-a.env")
+    wanted.file(s("xlenv-b.env"))
+    local settings = load(&wanted).unwrap()
+    expectEqStr(t, value(&settings, "A").asStr(), "1")
+    expectEqStr(t, value(&settings, "B").asStr(), "2")
+    local b = s("B")
+    expectEqStr(t, settings.origin(&b).unwrap().asStr(), "xlenv-b.env:1")
+}
+
+fn theBaseWins(t: *T) {
+    write("xlenv-c.env", "TOKEN=from-file\nOTHER=x\n")
+    defer erase("xlenv-c.env")
+    local wanted = alone("xlenv-c.env")
+    wanted.base = given("TOKEN=from-base")
+    local kept = load(&wanted).unwrap()
+    expectEqStr(t, value(&kept, "TOKEN").asStr(), "from-base")
+    local token = s("TOKEN")
+    expectEqStr(t, kept.origin(&token).unwrap().asStr(), "the environment")
+    wanted.overrideBase = true
+    local overridden = load(&wanted).unwrap()
+    expectEqStr(t, value(&overridden, "TOKEN").asStr(), "from-file")
+}
+
+/// A file in the working directory must not replace what the process was started with.
+fn theProcessEnvironmentIsKept(t: *T) {
+    write("xlenv-d.env", "PATH=/nowhere\n")
+    defer erase("xlenv-d.env")
+    local wanted = options()
+    wanted.file(s("xlenv-d.env"))
+    local settings = load(&wanted).unwrap()
+    expectTrue(t, !value(&settings, "PATH").equals("/nowhere"))
+    expectTrue(t, value(&settings, "PATH").length() > 0)
+}
+
+fn missingFiles(t: *T) {
+    local wanted = alone("xlenv-none.env")
+    local settings = load(&wanted).unwrap()
+    expectEqUInt(t, settings.names().length(), 0)
+    wanted.requiredFile(s("xlenv-none-either.env"))
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-none-either.env: the file is missing")
+}
+
+fn whatCannotBeRead(t: *T) {
+    local directory = alone(".")
+    expectEqStr(t, refusal(&directory).asStr(), ".: the file cannot be read")
+    local cut = String("xlenv")
+    cut.push(0)
+    local nul = options()
+    nul.file(cut)
+    expectTrue(t, refusal(&nul).contains("cannot be read"))
+}
+
+fn limits(t: *T) {
+    write("xlenv-e.env", "A=1234567890\nB=2\n")
+    defer erase("xlenv-e.env")
+    local wanted = alone("xlenv-e.env")
+    wanted.maxFileBytes = 8
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-e.env: the file is too large")
+    wanted.maxFileBytes = 1000
+    wanted.maxEntries = 1
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-e.env: the file has too many entries")
+}
+
+fn brokenQuotesAreAlwaysErrors(t: *T) {
+    write("xlenv-f.env", "A=1\nKEY=\"s3cret\nmore=s3cret\n")
+    defer erase("xlenv-f.env")
+    local wanted = alone("xlenv-f.env")
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-f.env:2: a quote is not closed")
+}
+
+fn expansionIsAskedFor(t: *T) {
+    write("xlenv-g.env", "A=1\nB=${A}2\nC='${A}'\nD=\"$A\"\n")
+    defer erase("xlenv-g.env")
+    local wanted = alone("xlenv-g.env")
+    local plain = load(&wanted).unwrap()
+    expectEqStr(t, value(&plain, "B").asStr(), "${A}2")
+    wanted.expand = true
+    local expanded = load(&wanted).unwrap()
+    expectEqStr(t, value(&expanded, "B").asStr(), "12")
+    expectEqStr(t, value(&expanded, "C").asStr(), "${A}")
+    expectEqStr(t, value(&expanded, "D").asStr(), "1")
+}
+
+fn cyclesName(t: *T) {
+    write("xlenv-h.env", "A=$B\nB=$A\n")
+    defer erase("xlenv-h.env")
+    local wanted = alone("xlenv-h.env")
+    wanted.expand = true
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-h.env:1: A: the references form a cycle")
+}
+
+fn nothingIsExecuted(t: *T) {
+    write("xlenv-i.env", "A=$(echo run)\nB=`echo run`\n")
+    defer erase("xlenv-i.env")
+    local wanted = alone("xlenv-i.env")
+    wanted.expand = true
+    local settings = load(&wanted).unwrap()
+    expectEqStr(t, value(&settings, "A").asStr(), "$(echo run)")
+    expectEqStr(t, value(&settings, "B").asStr(), "echo run")
+}
+
+fn strictReportsEverything(t: *T) {
+    write("xlenv-j.env", "A=s3cret\nA=s3cret\nEXTRA=s3cret\nnot an assignment s3cret\n")
+    defer erase("xlenv-j.env")
+    local wanted = alone("xlenv-j.env")
+    wanted.expect(s("A"))
+    wanted.expect(s("NEEDED"))
+    local lenient = load(&wanted).unwrap()
+    expectEqStr(t, value(&lenient, "A").asStr(), "s3cret")
+    wanted.strict = true
+    local text = refusal(&wanted)
+    expectEqStr(t, text.asStr(), "xlenv-j.env:4: the line is not an assignment\nxlenv-j.env:2: A is set twice\nxlenv-j.env:3: EXTRA is not an expected setting\nNEEDED is not set")
+}
+
+fn anOverrideAcrossFilesIsNoDuplicate(t: *T) {
+    write("xlenv-k.env", "A=1\n")
+    write("xlenv-l.env", "A=2\n")
+    defer erase("xlenv-k.env")
+    defer erase("xlenv-l.env")
+    local wanted = alone("xlenv-k.env")
+    wanted.file(s("xlenv-l.env"))
+    wanted.strict = true
+    local settings = load(&wanted).unwrap()
+    expectEqStr(t, value(&settings, "A").asStr(), "2")
+}
+
+fn theExampleNamesWhatIsExpected(t: *T) {
+    write("xlenv-m.example", "# the settings\nA=\nFROM_BASE=\n")
+    write("xlenv-m.env", "A=1\nB=2\n")
+    defer erase("xlenv-m.example")
+    defer erase("xlenv-m.env")
+    local wanted = alone("xlenv-m.env")
+    wanted.example = s("xlenv-m.example")
+    wanted.base = given("FROM_BASE=yes")
+    wanted.strict = true
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-m.env:2: B is not an expected setting")
+    wanted.strict = false
+    local settings = load(&wanted).unwrap()
+    expectEqUInt(t, settings.names().length(), 3)
+    wanted.example = s("xlenv-no.example")
+    expectEqStr(t, refusal(&wanted).asStr(), "xlenv-no.example: the file is missing")
+}
+
+fn modes(t: *T) {
+    write(".env", "A=base\nB=base\nC=base\nD=base\n")
+    write(".env.local", "B=local\nC=local\nD=local\n")
+    write(".env.xlenvmode", "C=mode\nD=mode\n")
+    write(".env.xlenvmode.local", "D=modelocal\n")
+    defer erase(".env")
+    defer erase(".env.local")
+    defer erase(".env.xlenvmode")
+    defer erase(".env.xlenvmode.local")
+    local here = String()
+    local mode = s("xlenvmode")
+    local wanted = forMode(&here, &mode).unwrap()
+    wanted.base = Base.Empty
+    local settings = load(&wanted).unwrap()
+    expectEqStr(t, value(&settings, "A").asStr(), "base")
+    expectEqStr(t, value(&settings, "B").asStr(), "local")
+    expectEqStr(t, value(&settings, "C").asStr(), "mode")
+    expectEqStr(t, value(&settings, "D").asStr(), "modelocal")
+    local single = dotenv()
+    single.base = Base.Empty
+    local only = load(&single).unwrap()
+    expectEqStr(t, value(&only, "D").asStr(), "base")
+}
+
+fn messagesFollowTheVerbosity(t: *T) {
+    write("xlenv-n.env", "\xef\xbb\xbfTOKEN=s3cret\r\nbroken line s3cret\r\n")
+    defer erase("xlenv-n.env")
+    local wanted = alone("xlenv-n.env")
+    wanted.file(s("xlenv-absent.env"))
+
+    local quiet = Messages()
+    loadWith(&wanted, quiet).unwrap()
+    expectEqStr(t, quiet.all.asStr(), "")
+
+    wanted.verbosity = Verbosity.Normal
+    local normal = Messages()
+    loadWith(&wanted, normal).unwrap()
+    expectEqStr(t, normal.all.asStr(), "read xlenv-n.env\nxlenv-n.env:2: the line is not an assignment\n")
+
+    wanted.verbosity = Verbosity.Verbose
+    local verbose = Messages()
+    loadWith(&wanted, verbose).unwrap()
+    expectTrue(t, verbose.all.contains("not found: xlenv-absent.env\n"))
+    expectTrue(t, verbose.all.contains("TOKEN from xlenv-n.env:1\n"))
+    expectTrue(t, !verbose.all.contains("s3cret"))
+}
+
+@entry fn main() -> i32 {
+    local suite: Suite = Suite { }
+    suiteInit(&suite)
+    test(&suite, "later files win", laterFilesWin)
+    test(&suite, "the base wins", theBaseWins)
+    test(&suite, "the process environment is kept", theProcessEnvironmentIsKept)
+    test(&suite, "missing files", missingFiles)
+    test(&suite, "what cannot be read", whatCannotBeRead)
+    test(&suite, "limits", limits)
+    test(&suite, "broken quotes", brokenQuotesAreAlwaysErrors)
+    test(&suite, "expansion is asked for", expansionIsAskedFor)
+    test(&suite, "cycles", cyclesName)
+    test(&suite, "nothing is executed", nothingIsExecuted)
+    test(&suite, "strict reports everything", strictReportsEverything)
+    test(&suite, "an override across files", anOverrideAcrossFilesIsNoDuplicate)
+    test(&suite, "the example file", theExampleNamesWhatIsExpected)
+    test(&suite, "modes", modes)
+    test(&suite, "messages", messagesFollowTheVerbosity)
+    return suiteRun(&suite)
+}

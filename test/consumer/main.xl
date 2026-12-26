@@ -1,11 +1,20 @@
 // A program that uses xl-env the way a user's package does.
-from "std" import println, String
-from "github.com/hasirciogluhq/xl-env" import parse, Document
+from "std" import println, String, Vec, Result
+from "github.com/hasirciogluhq/xl-env" import load, dotenv, verify, required, Options, Settings, Rule, Kind, Base
 
 @entry fn main() -> i32 {
-    local text: String = String("PORT=8080")
-    local doc: Document = parse(&text)
-    if doc.entries.length() != 1 { return 1 }
+    local wanted: Options = dotenv()
+    wanted.base = Base.Empty
+    switch load(&wanted) {
+        case Result.Ok(settings) {
+            local key: String = String("PORT")
+            local port = settings.integerOr(&key, 8080)
+            local rules: Vec<Rule> = Vec<Rule>()
+            rules.push(required(String("PORT"), Kind.Integer))
+            if port.isErr() || verify(&settings, &rules).length() != 1 { return 1 }
+        }
+        case Result.Err(error) { return 2 }
+    }
     println("consumer ok")
     return 0
 }

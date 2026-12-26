@@ -1,0 +1,120 @@
+// What a caller asks the loader for.
+from "std/str/string" import String
+from "std/collections/vec" import Vec
+from "std/collections/result" import Result
+from "std/testing" import assert
+from "error" import DotenvError
+from "base" import Base
+
+/// How much the loader tells its sink. Messages name files and settings, never values.
+export enum Verbosity: u8 {
+    Quiet      // nothing
+    Normal     // the files read and the lines skipped
+    Verbose    // also each name and where its value is from, and the optional files that are not there
+}
+
+/// Where loader messages go. It is called on the thread that loads.
+export interface Sink {
+    fn write(self, message: *String)
+}
+
+export struct EnvFile {
+    path: String
+    required: bool
+}
+
+export struct Options {
+    files: Vec<EnvFile>      // in order: a later file wins over an earlier one
+    expected: Vec<String>    // the names a program knows; in strict loading each must be set and no file may set another
+    example: String          // a file such as `.env.example` whose names are added to `expected`; empty: none
+    base: Base               // what is there before the files
+    overrideBase: bool       // the files win over the base; false: the base wins
+    expand: bool             // replace `$NAME` references in unquoted and double-quoted values
+    strict: bool             // unknown, missing and duplicate names, and lines that are no assignment, are errors
+    verbosity: Verbosity
+    maxFileBytes: usize
+    maxEntries: usize        // per file
+}
+
+/// The defaults with no file: the process environment wins, no expansion, not strict, quiet, 1 MiB and 10000 entries a file.
+export fn options() -> Options {
+    return Options {
+        files: Vec<EnvFile>(), expected: Vec<String>(), example: String(), base: Base.Process, overrideBase: false,
+        expand: false, strict: false, verbosity: Verbosity.Quiet, maxFileBytes: 1048576, maxEntries: 10000,
+    }
+}
+
+/// The defaults with `.env` in the current directory, which may be missing.
+export fn dotenv() -> Options {
+    local out: Options = options()
+    out.file(String(".env"))
+    return out
+}
+
+/// The defaults with `.env`, `.env.local`, `.env.<mode>` and `.env.<mode>.local` of `directory` (empty: the current one), each
+/// winning over the one before and each optional. A mode holds ASCII letters, digits, `-` and `_`, so that a mode taken from
+/// the outside cannot name another path.
+export fn forMode(directory: *String, mode: *String) -> Result<Options, DotenvError> {
+    if !isMode(mode) { return Result.Err(DotenvError.BadMode(mode.clone())) }
+    local base: String = directory.clone()
+    if base.length() > 0 && !base.endsWith("/") { base.push(b'/') }
+    base.append(".env")
+    local out: Options = options()
+    out.file(base.clone())
+    local local_: String = base.clone()
+    local_.append(".local")
+    out.file(local_)
+    local moded: String = base.clone()
+    moded.push(b'.')
+    moded.append(mode)
+    out.file(moded.clone())
+    moded.append(".local")
+    out.file(moded)
+    return Result.Ok(out)
+}
+
+fn isMode(mode: *String) -> bool {
+    if mode.length() == 0 || mode.length() > 64 { return false }
+    for c in mode.asStr() {
+        local letter: bool = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
+        if !letter && !(c >= b'0' && c <= b'9') && c != b'-' && c != b'_' { return false }
+    }
+    return true
+}
+
+impl Options {
+    /// Adds a file that may be missing.
+    fn file(self: *Options, path: String) {
+        self.files.push(EnvFile { path: path, required: false })
+    }
+
+    /// Adds a file that must be there.
+    fn requiredFile(self: *Options, path: String) {
+        self.files.push(EnvFile { path: path, required: true })
+    }
+
+    /// Adds an expected name.
+    fn expect(self: *Options, name: String) {
+        self.expected.push(name)
+    }
+}
+
+@test fn modesGiveFourFilesInOrder() {
+    local directory: String = String("conf")
+    local mode: String = String("test")
+    local made: Options = forMode(&directory, &mode).unwrap()
+    assert!(made.files.length() == 4)
+    assert!(made.files.get(0).path.equals("conf/.env") && made.files.get(1).path.equals("conf/.env.local"))
+    assert!(made.files.get(2).path.equals("conf/.env.test") && made.files.get(3).path.equals("conf/.env.test.local"))
+    local here: String = String()
+    assert!(forMode(&here, &mode).unwrap().files.get(0).path.equals(".env"))
+}
+
+@test fn modesThatCouldNameAPathAreRefused() {
+    local here: String = String()
+    local bad: [str; 6] = ["", "../x", "a/b", "a\\b", "a.b", "a b"]
+    for i in 0..6 {
+        local mode: String = String(bad[i])
+        assert!(forMode(&here, &mode).isErr())
+    }
+}

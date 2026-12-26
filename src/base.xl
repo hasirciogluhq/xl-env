@@ -1,13 +1,15 @@
 // What the files stand on: the variables that are there before any file is read.
 from "std/str/string" import String
+from "std/str/str" import view
+from "std/collections/vec" import Vec
 from "std/collections/option" import Option
-from "std/collections/hashmap" import HashMap
+from "std/testing" import assert
 from "process" import processValue
 
 export enum Base {
-    Process                          // the environment of this process
-    Empty                            // none: only the files count
-    Values(HashMap<String, String>)  // these, in place of the environment of the process
+    Process                // the environment of this process
+    Empty                  // none: only the files count
+    Values(Vec<String>)    // these `NAME=value` entries, in place of the environment of the process
 }
 
 impl Base {
@@ -15,12 +17,45 @@ impl Base {
         switch *self {
             case Base.Process { return processValue(name) }
             case Base.Empty { return Option.None }
-            case Base.Values(values) {
-                switch values.get(name.clone()) {
-                    case Option.Some(value) { return Option.Some(value.clone()) }
-                    case Option.None { return Option.None }
-                }
-            }
+            case Base.Values(entries) { return valueIn(&entries, name) }
         }
     }
+
+    /// A copy of the base.
+    fn clone(self: *Base) -> Base {
+        switch *self {
+            case Base.Process { return Base.Process }
+            case Base.Empty { return Base.Empty }
+            case Base.Values(entries) { return Base.Values(copyOf(&entries)) }
+        }
+    }
+}
+
+fn copyOf(entries: *Vec<String>) -> Vec<String> {
+    local out: Vec<String> = Vec<String>()
+    for i in 0..entries.length() { out.push(entries.get(i).clone()) }
+    return out
+}
+
+/// The value of the first `name=value` entry.
+fn valueIn(entries: *Vec<String>, name: *String) -> Option<String> {
+    local n: usize = name.length()
+    for i in 0..entries.length() {
+        local entry: *String = entries.get(i)
+        if entry.length() > n && entry.at(n) == b'=' && entry.startsWith(name.asStr()) {
+            return Option.Some(String(view(entry.asStr(), n + 1, entry.length() - n - 1)))
+        }
+    }
+    return Option.None
+}
+
+@test fn givenEntriesAreTheBase() {
+    local entries: Vec<String> = String("AB=1|A=x=y|E=|bare").split("|")
+    local base: Base = Base.Values(entries)
+    local copy: Base = base.clone()
+    local a: String = String("A")
+    local e: String = String("E")
+    local bare: String = String("bare")
+    assert!(copy.lookup(&a).unwrap().equals("x=y") && copy.lookup(&e).unwrap().equals(""))
+    assert!(copy.lookup(&bare).isNone())
 }

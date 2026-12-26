@@ -1,0 +1,30 @@
+// Reading one file, with a limit on its size. A missing file is not a failure here; the loader decides.
+from "std/str/string" import String
+from "std/collections/option" import Option
+from "std/collections/result" import Result
+from "std/io/fs" import fsOpenRead
+from "std/io/stat" import fsStat, FILE_MODE_TYPE, FILE_MODE_DIR
+from "std/io/stream" import Stream
+from "error" import DotenvError
+
+/// The content of `path`, None when there is no such file, or `Unreadable` and `TooLarge`. At most `limit` bytes are taken,
+/// whatever the system says the size is (a pipe or a device has none).
+export fn readLimited(path: *String, limit: usize) -> Result<Option<String>, DotenvError> {
+    for i in 0..path.length() {
+        if path.at(i) == 0 { return Result.Err(DotenvError.Unreadable(path.clone())) }
+    }
+    local info = fsStat(path.cstr())
+    if !info.ok { return Result.Ok(Option.None) }
+    if (info.mode & FILE_MODE_TYPE) == FILE_MODE_DIR { return Result.Err(DotenvError.Unreadable(path.clone())) }
+    local fd: i32 = fsOpenRead(path.cstr())
+    if fd < 0 { return Result.Err(DotenvError.Unreadable(path.clone())) }
+    local file: Stream = Stream(fd, true)
+    local content: String = String()
+    while true {
+        local n: isize = file.readSome(&content)
+        if n < 0 { return Result.Err(DotenvError.Unreadable(path.clone())) }
+        if content.length() > limit { return Result.Err(DotenvError.TooLarge(path.clone())) }
+        if n == 0 { break }
+    }
+    return Result.Ok(Option.Some(content))
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What CI runs: the tests at -O0, -O2 and -O3, and a program that depends on the package (test/consumer), which is run. Only
 # failures and one summary line per part are printed. `XL_STD=<dir>` uses another standard library.
+# `test/run.sh FILE ...` runs the tests of those files only.
 set -u
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -9,6 +10,12 @@ std=()
 [ -n "${XL_STD:-}" ] && std=("--std=$XL_STD")
 
 xl pkg install || exit 1
+
+# test/run.sh FILE ...: the tests of these files alone, with all their output.
+if [ "$#" -gt 0 ]; then
+  xl test ${std[@]+"${std[@]}"} "$@"
+  exit
+fi
 
 fail=0
 # part NAME COMMAND...: runs the command and prints its summary, or what went wrong
