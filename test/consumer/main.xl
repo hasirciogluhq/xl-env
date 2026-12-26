@@ -1,0 +1,11 @@
+// A program that uses xl-env the way a user's package does.
+from "std" import println, String
+from "github.com/hasirciogluhq/xl-env" import parse, Document
+
+@entry fn main() -> i32 {
+    local text: String = String("PORT=8080")
+    local doc: Document = parse(&text)
+    if doc.entries.length() != 1 { return 1 }
+    println("consumer ok")
+    return 0
+}

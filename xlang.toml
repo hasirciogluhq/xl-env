@@ -1,0 +1,4 @@
+[package]
+name = "github.com/hasirciogluhq/xl-env"
+description = "Reads .env files and gives typed, checked settings on top of the process environment"
+root = "src"
