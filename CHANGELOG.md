@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/hasirciogluhq/xl-env/compare/v0.1.0...v0.2.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* DotenvError.ProcessWriteUnsupported is replaced by ProcessWrite(String).
+
+### Features
+
+* write settings into the process environment ([d8f4e16](https://github.com/hasirciogluhq/xl-env/commit/d8f4e16efa8845f481e9f7f2eab46b60544999d8))
+
 ## 0.1.0 (2026-12-26)
 
 
