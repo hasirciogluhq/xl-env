@@ -1,0 +1,26 @@
+// What the files stand on: the variables that are there before any file is read.
+from "std/str/string" import String
+from "std/collections/option" import Option
+from "std/collections/hashmap" import HashMap
+from "process" import processValue
+
+export enum Base {
+    Process                          // the environment of this process
+    Empty                            // none: only the files count
+    Values(HashMap<String, String>)  // these, in place of the environment of the process
+}
+
+impl Base {
+    fn lookup(self: *Base, name: *String) -> Option<String> {
+        switch *self {
+            case Base.Process { return processValue(name) }
+            case Base.Empty { return Option.None }
+            case Base.Values(values) {
+                switch values.get(name.clone()) {
+                    case Option.Some(value) { return Option.Some(value.clone()) }
+                    case Option.None { return Option.None }
+                }
+            }
+        }
+    }
+}

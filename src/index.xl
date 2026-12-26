@@ -1,2 +1,5 @@
 // xl-env: settings from `.env` files and the process environment.
 export * from "parser"
+export * from "error"
+export { Base } from "base"
+export { DEPTH_LIMIT, VALUE_LIMIT, TOTAL_LIMIT } from "resolve"

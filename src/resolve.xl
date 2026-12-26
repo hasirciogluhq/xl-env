@@ -1,0 +1,369 @@
+// Which value each name of the files has: later definitions win over earlier ones, the base wins over the files unless told
+// otherwise, and `$NAME` references are replaced. Pure over a `Base`. No command is ever run.
+//
+// References: `$NAME`, `${NAME}`, `${NAME:-default}` (unset or empty), `${NAME-default}` (unset), `${NAME:+other}` (set and not
+// empty), `${NAME+other}` (set), and `\$` for a `$`. A `$` before anything else stays. A name refers to the base, then to the
+// files; a value that names itself refers to the definition before it.
+from "std/str/string" import String
+from "std/str/str" import view
+from "std/collections/vec" import Vec
+from "std/collections/option" import Option
+from "std/collections/result" import Result
+from "std/collections/hashmap" import HashMap
+from "std/testing" import assert
+from "error" import ExpansionProblem, DotenvError
+from "base" import Base
+
+export define DEPTH_LIMIT = 32
+/// The longest expanded value, 1 MiB.
+export define VALUE_LIMIT = 1048576
+/// All expanded values together, 8 MiB.
+export define TOTAL_LIMIT = 8388608
+
+/// One assignment of a file.
+export struct Definition {
+    name: String
+    raw: String
+    file: u32          // position of the file in the list of the files read
+    line: u32
+    expands: bool      // false for a single-quoted or backtick value, and when expansion is off
+    previous: i64      // the definition of the same name before this one, or -1
+}
+
+/// What a name came to: the value, and the definition it is from (-1: the base).
+export struct Resolved {
+    name: String
+    value: String
+    definition: i64
+}
+
+/// Why a definition could not be expanded.
+struct Failure {
+    definition: usize
+    problem: ExpansionProblem
+}
+
+export class Definitions {
+    all: Vec<Definition>
+    latest: HashMap<String, usize>    // name to the definition that counts
+    order: Vec<String>                // names in the order they first appear
+
+    fn init(self) {
+        self.all = Vec<Definition>()
+        self.latest = HashMap<String, usize>()
+        self.order = Vec<String>()
+    }
+
+    fn add(self, name: String, raw: String, file: u32, line: u32, expands: bool) {
+        local previous: i64 = -1
+        switch self.latest.get(name.clone()) {
+            case Option.Some(at) { previous = *at as i64 }
+            case Option.None { self.order.push(name.clone()) }
+        }
+        self.latest.put(name.clone(), self.all.length())
+        self.all.push(Definition { name: name, raw: raw, file: file, line: line, expands: expands, previous: previous })
+    }
+}
+
+class Resolver {
+    definitions: *Definitions    // lent for one resolution
+    base: *Base
+    overrideBase: bool
+    state: Vec<u8>               // per definition: 0 open, 1 being expanded, 2 done
+    done: Vec<String>
+    total: usize
+
+    fn init(self, definitions: *Definitions, base: *Base, overrideBase: bool) {
+        self.definitions = definitions
+        self.base = base
+        self.overrideBase = overrideBase
+        self.state = Vec<u8>()
+        self.done = Vec<String>()
+        self.total = 0
+        for i in 0..definitions.all.length() {
+            self.state.push(0)
+            self.done.push(String())
+        }
+    }
+
+    fn value(self, at: usize, depth: usize) -> Result<String, Failure> {
+        local definition: *Definition = self.definitions.all.get(at)
+        if *self.state.get(at) == 2 { return Result.Ok(self.done.get(at).clone()) }
+        if *self.state.get(at) == 1 { return Result.Err(Failure { definition: at, problem: ExpansionProblem.Cycle }) }
+        if depth > DEPTH_LIMIT { return Result.Err(Failure { definition: at, problem: ExpansionProblem.TooDeep }) }
+        if !definition.expands { return Result.Ok(definition.raw.clone()) }
+        self.state.set(at, 1)
+        local out: String = String()
+        local failure: Option<Failure> = self.expandInto(&out, definition.raw.asStr(), at, depth, 0)
+        if failure.isSome() { return Result.Err(failure.unwrap()) }
+        self.total += out.length()
+        if self.total > TOTAL_LIMIT { return Result.Err(Failure { definition: at, problem: ExpansionProblem.TooLong }) }
+        self.state.set(at, 2)
+        self.done.set(at, out.clone())
+        return Result.Ok(out)
+    }
+
+    /// What `name` stands for inside the definition `at`.
+    fn reference(self, name: *String, at: usize, depth: usize) -> Result<Option<String>, Failure> {
+        local definition: *Definition = self.definitions.all.get(at)
+        if !self.overrideBase || name.equals(&definition.name) {
+            local given: Option<String> = self.base.lookup(name)
+            // A name that refers to itself takes the definition before it; the base stands before every file.
+            if given.isSome() && (!self.overrideBase || definition.previous < 0) { return Result.Ok(given) }
+        }
+        local target: i64 = -1
+        if name.equals(&definition.name) {
+            target = definition.previous
+        } else {
+            switch self.definitions.latest.get(name.clone()) {
+                case Option.Some(found) { target = *found as i64 }
+                case Option.None {}
+            }
+        }
+        if target < 0 { return Result.Ok(self.base.lookup(name)) }
+        switch self.value(target as usize, depth + 1) {
+            case Result.Ok(value) { return Result.Ok(Option.Some(value.clone())) }
+            case Result.Err(failure) { return Result.Err(failure) }
+        }
+    }
+
+    fn expandInto(self, out: *String, s: str, at: usize, depth: usize, nested: usize) -> Option<Failure> {
+        local i: usize = 0
+        while i < s.len {
+            local next: u8 = i + 1 < s.len ? s[i + 1] : 0
+            if s[i] == b'\\' && next == b'$' {
+                out.push(b'$')
+                i += 2
+            } else if s[i] != b'$' || (next != b'{' && !isNameStart(next)) {
+                out.push(s[i])
+                i++
+            } else if next != b'{' {
+                local end: usize = nameEnd(s, i + 1)
+                local name: String = String(view(s, i + 1, end - i - 1))
+                switch self.reference(&name, at, depth) {
+                    case Result.Ok(found) { appendIfSome(out, &found) }
+                    case Result.Err(failure) { return Option.Some(failure) }
+                }
+                i = end
+            } else {
+                if i + 2 >= s.len { return self.fail(at, ExpansionProblem.Unterminated) }
+                if !isNameStart(s[i + 2]) { return self.fail(at, ExpansionProblem.BadName) }
+                local end: usize = nameEnd(s, i + 2)
+                if end >= s.len { return self.fail(at, ExpansionProblem.Unterminated) }
+                local colon: bool = s[end] == b':'
+                local mark: usize = colon ? end + 1 : end
+                local operator: u8 = mark < s.len ? s[mark] : 0
+                local plain: bool = !colon && operator == b'}'
+                if !plain && operator != b'-' && operator != b'+' {
+                    return self.fail(at, ExpansionProblem.BadName)
+                }
+                local close: usize = plain ? mark : closingBrace(s, mark + 1)
+                if close >= s.len { return self.fail(at, ExpansionProblem.Unterminated) }
+                local name: String = String(view(s, i + 2, end - i - 2))
+                local found: Option<String> = Option.None
+                switch self.reference(&name, at, depth) {
+                    case Result.Ok(value) { found = value }
+                    case Result.Err(failure) { return Option.Some(failure) }
+                }
+                local present: bool = isPresent(&found, colon)
+                local useWord: bool = operator == b'-' ? !present : operator == b'+' && present
+                if useWord {
+                    if nested >= DEPTH_LIMIT { return self.fail(at, ExpansionProblem.TooDeep) }
+                    local failure: Option<Failure> = self.expandInto(out, view(s, mark + 1, close - mark - 1), at, depth, nested + 1)
+                    if failure.isSome() { return failure }
+                } else if operator != b'+' {
+                    appendIfSome(out, &found)
+                }
+                i = close + 1
+            }
+            if out.length() > VALUE_LIMIT { return self.fail(at, ExpansionProblem.TooLong) }
+        }
+        return Option.None
+    }
+
+    fn fail(self, at: usize, problem: ExpansionProblem) -> Option<Failure> {
+        return Option.Some(Failure { definition: at, problem: problem })
+    }
+}
+
+/// Whether the variable counts as there: set, and with `colon` also not empty.
+fn isPresent(value: *Option<String>, colon: bool) -> bool {
+    switch *value {
+        case Option.Some(text) { return !colon || text.length() > 0 }
+        case Option.None { return false }
+    }
+}
+
+fn appendIfSome(out: *String, value: *Option<String>) {
+    switch *value {
+        case Option.Some(text) { out.append(&text) }
+        case Option.None {}
+    }
+}
+
+fn isNameStart(c: u8) -> bool {
+    return (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
+}
+
+/// A referred name holds letters, digits and `_`; `.` and `-` end it, since `-` is an operator.
+fn nameEnd(s: str, start: usize) -> usize {
+    local i: usize = start
+    while i < s.len && (isNameStart(s[i]) || (s[i] >= b'0' && s[i] <= b'9')) { i++ }
+    return i
+}
+
+/// The `}` that closes the word starting at `start`, or the length of `s`.
+fn closingBrace(s: str, start: usize) -> usize {
+    local open: usize = 0
+    local i: usize = start
+    while i < s.len {
+        if s[i] == b'\\' && i + 1 < s.len && s[i + 1] == b'$' {
+            i += 2
+            continue
+        }
+        if s[i] == b'$' && i + 1 < s.len && s[i + 1] == b'{' {
+            open++
+            i += 2
+            continue
+        }
+        if s[i] == b'}' {
+            if open == 0 { return i }
+            open--
+        }
+        i++
+    }
+    return s.len
+}
+
+/// The value of every name of `definitions`, in the order of first appearance. `paths` are the files the definitions are
+/// from. The first definition that cannot be expanded is the error.
+export fn resolve(definitions: *Definitions, base: *Base, overrideBase: bool,
+                  paths: *Vec<String>) -> Result<Vec<Resolved>, DotenvError> {
+    local resolver: Resolver = Resolver(definitions, base, overrideBase)
+    local out: Vec<Resolved> = Vec<Resolved>()
+    for i in 0..definitions.order.length() {
+        local name: *String = definitions.order.get(i)
+        if !overrideBase {
+            local given: Option<String> = base.lookup(name)
+            if given.isSome() {
+                out.push(Resolved { name: name.clone(), value: given.unwrap(), definition: -1 })
+                continue
+            }
+        }
+        local at: usize = *definitions.latest.get(name.clone()).unwrap()
+        switch resolver.value(at, 0) {
+            case Result.Ok(value) { out.push(Resolved { name: name.clone(), value: value.clone(), definition: at as i64 }) }
+            case Result.Err(failure) {
+                local broken: *Definition = definitions.all.get(failure.definition)
+                return Result.Err(DotenvError.Expansion(paths.get(broken.file as usize).clone(), broken.line,
+                                                        broken.name.clone(), failure.problem))
+            }
+        }
+    }
+    return Result.Ok(out)
+}
+
+#if test
+
+/// Resolves `NAME=raw` lines split by `;` over the base `given` (the same form), as `name=value;`; an error as its message.
+fn shown(files: str, given: str, overrideBase: bool) -> String {
+    local definitions: Definitions = Definitions()
+    local lines: Vec<String> = String(files).split(";")
+    for i in 0..lines.length() {
+        local line: *String = lines.get(i)
+        if line.length() == 0 { continue }
+        local equals: usize = line.find("=") as usize
+        definitions.add(line.slice(0, equals), line.slice(equals + 1, line.length() - equals - 1), 0, (i + 1) as u32, true)
+    }
+    local values: HashMap<String, String> = HashMap<String, String>()
+    local pairs: Vec<String> = String(given).split(";")
+    for i in 0..pairs.length() {
+        local pair: *String = pairs.get(i)
+        if pair.length() == 0 { continue }
+        local equals: usize = pair.find("=") as usize
+        values.put(pair.slice(0, equals), pair.slice(equals + 1, pair.length() - equals - 1))
+    }
+    local base: Base = Base.Values(values)
+    local paths: Vec<String> = Vec<String>()
+    paths.push(String("f"))
+    local out: String = String()
+    switch resolve(&definitions, &base, overrideBase, &paths) {
+        case Result.Ok(all) {
+            for r in all {
+                out.append(&r.name)
+                out.push(b'=')
+                out.append(&r.value)
+                out.push(b';')
+            }
+        }
+        case Result.Err(error) { out = error.message() }
+    }
+    return out
+}
+
+@test fn referencesAreReplaced() {
+    assert!(shown("A=1;B=$A-${A}x", "", false).equals("A=1;B=1-1x;"))
+    assert!(shown("B=${A};A=later", "", false).equals("B=later;A=later;"))
+    assert!(shown("A=$NONE|${NONE}|$|$1|$(id)", "", false).equals("A=||$|$1|$(id);"))
+    assert!(shown("A=\\$HOME", "HOME=/h", false).equals("A=$HOME;"))
+}
+
+@test fn defaultsAndAlternates() {
+    assert!(shown("E=;A=${NONE:-d} ${E:-e} ${E-f} ${NONE-g}", "", false).equals("E=;A=d e  g;"))
+    assert!(shown("E=;A=[${NONE:+x}${E:+y}${E+z}]", "", false).equals("E=;A=[z];"))
+    assert!(shown("A=${NONE:-${ALSO:-deep}}", "", false).equals("A=deep;"))
+}
+
+@test fn theBaseWinsUnlessOverridden() {
+    assert!(shown("A=file;B=$A", "A=process", false).equals("A=process;B=process;"))
+    assert!(shown("A=file;B=$A", "A=process", true).equals("A=file;B=file;"))
+}
+
+@test fn aLaterDefinitionWinsAndMayBuildOnTheOneBefore() {
+    assert!(shown("A=1;A=${A}2;A=${A}3", "", false).equals("A=123;"))
+    assert!(shown("P=$P:x", "P=/bin", true).equals("P=/bin:x;"))
+    assert!(shown("P=${P:-none}", "", false).equals("P=none;"))
+}
+
+@test fn cyclesAreRefused() {
+    assert!(shown("A=$B;B=$A", "", false).equals("f:1: A: the references form a cycle"))
+    assert!(shown("A=${B};B=${C};C=${A}", "", false).contains("cycle"))
+    assert!(shown("A=${B:-x};B=${A}", "", false).contains("cycle"))
+}
+
+@test fn brokenReferencesAreRefused() {
+    assert!(shown("A=${", "", false).equals("f:1: A: a `${` is not closed"))
+    assert!(shown("A=${B", "", false).contains("not closed"))
+    assert!(shown("A=${B:-x", "", false).contains("not closed"))
+    assert!(shown("A=${}", "", false).contains("no valid name"))
+    assert!(shown("A=${B?x}", "", false).contains("no valid name"))
+}
+
+@test fn depthAndSizeAreLimited() {
+    local chain: String = String()
+    for i in 0..40 {
+        chain.push(b'V')
+        chain.push(b'a' + (i % 26) as u8)
+        chain.push(b'a' + (i / 26) as u8)
+        chain.append("=$V")
+        chain.push(b'a' + ((i + 1) % 26) as u8)
+        chain.push(b'a' + ((i + 1) / 26) as u8)
+        chain.push(b';')
+    }
+    assert!(shown(chain.asStr(), "", false).contains("nested too deeply"))
+    // Each value holds the one before four times: 4 to the power of 12 bytes.
+    local bomb: String = String("Ba=xxxxxxxx;")
+    for i in 1..12 {
+        bomb.push(b'B')
+        bomb.push(b'a' + i as u8)
+        bomb.push(b'=')
+        for k in 0..4 {
+            bomb.append("$B")
+            bomb.push(b'a' + (i - 1) as u8)
+        }
+        bomb.push(b';')
+    }
+    assert!(shown(bomb.asStr(), "", false).contains("too long"))
+}
+
+#endif

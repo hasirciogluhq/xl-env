@@ -1,0 +1,139 @@
+// The errors of xl-env. A message names files, lines and settings, and never holds a value or a line of a file.
+from "std/str/string" import String
+from "std/str/fmt" import Display
+from "std/collections/vec" import Vec
+from "std/testing" import assert
+from "parser" import ProblemKind
+
+export enum ExpansionProblem: u8 {
+    Cycle           // a value refers to itself through others
+    TooDeep         // more than `DEPTH_LIMIT` references inside each other
+    TooLong         // past `VALUE_LIMIT`, or all values together past `TOTAL_LIMIT`
+    Unterminated    // `${` without its `}`
+    BadName         // `${` not followed by a name and `}` or an operator
+}
+
+export enum DotenvError {
+    MissingFile(String)                                // a required file is not there
+    Unreadable(String)                                 // the file is there and cannot be read
+    TooLarge(String)                                   // the file is past the size limit
+    TooMany(String)                                    // the file has more entries than the limit
+    BadMode(String)                                    // a mode name that cannot be part of a file name
+    Syntax(String, u32, ProblemKind)                   // file, line
+    Expansion(String, u32, String, ExpansionProblem)   // file, line, name
+    Duplicate(String, u32, String)                     // file, line of the second one, name
+    Unknown(String, u32, String)                       // file, line, name
+    Missing(String)                                    // name
+    Empty(String)                                      // name
+    Invalid(String, String)                            // name, what was expected
+    ProcessWriteUnsupported                            // the standard library cannot change the process environment
+    Several(Vec<DotenvError>)                          // strict loading reports every finding
+}
+
+impl Display for DotenvError {
+    fn display(self, out: *String) {
+        out.append(self.message())
+    }
+}
+
+impl DotenvError {
+    /// The error as text, for example `.env:3: a quote is not closed`. The findings of `Several` stand one per line.
+    fn message(self: *DotenvError) -> String {
+        local out: String = String()
+        describe(&out, self)
+        return out
+    }
+}
+
+fn describe(out: *String, error: *DotenvError) {
+    switch *error {
+        case DotenvError.MissingFile(path) { sentence(out, &path, ": the file is missing") }
+        case DotenvError.Unreadable(path) { sentence(out, &path, ": the file cannot be read") }
+        case DotenvError.TooLarge(path) { sentence(out, &path, ": the file is too large") }
+        case DotenvError.TooMany(path) { sentence(out, &path, ": the file has too many entries") }
+        case DotenvError.BadMode(mode) { out.append("a mode holds letters, digits, `-` and `_` only") }
+        case DotenvError.Syntax(path, line, kind) {
+            place(out, &path, line)
+            out.append(problemText(kind))
+        }
+        case DotenvError.Expansion(path, line, name, problem) { atLine(out, &path, line, &name, ": ", expansionText(problem)) }
+        case DotenvError.Duplicate(path, line, name) { atLine(out, &path, line, &name, " is set twice", "") }
+        case DotenvError.Unknown(path, line, name) { atLine(out, &path, line, &name, " is not an expected setting", "") }
+        case DotenvError.Missing(name) { sentence(out, &name, " is not set") }
+        case DotenvError.Empty(name) { sentence(out, &name, " is empty") }
+        case DotenvError.Invalid(name, expected) { twoParts(out, &name, " is not ", &expected) }
+        case DotenvError.ProcessWriteUnsupported {
+            out.append("this standard library cannot change the environment of the process")
+        }
+        case DotenvError.Several(all) { describeAll(out, &all) }
+    }
+}
+
+fn describeAll(out: *String, all: *Vec<DotenvError>) {
+    for i in 0..all.length() {
+        if i > 0 { out.push(b'\n') }
+        describe(out, all.get(i))
+    }
+}
+
+fn atLine(out: *String, path: *String, line: u32, subject: *String, rest: str, more: str) {
+    place(out, path, line)
+    out.append(subject)
+    out.append(rest)
+    out.append(more)
+}
+
+fn sentence(out: *String, subject: *String, rest: str) {
+    out.append(subject)
+    out.append(rest)
+}
+
+fn twoParts(out: *String, subject: *String, middle: str, object: *String) {
+    out.append(subject)
+    out.append(middle)
+    out.append(object)
+}
+
+/// `path:line: `.
+export fn place(out: *String, path: *String, line: u32) {
+    out.append(path)
+    out.push(b':')
+    appendNumber(out, line as u64)
+    out.append(": ")
+}
+
+export fn appendNumber(out: *String, n: u64) {
+    if n >= 10 { appendNumber(out, n / 10) }
+    out.push(b'0' + (n % 10) as u8)
+}
+
+export fn problemText(kind: ProblemKind) -> str {
+    switch kind {
+        case ProblemKind.NotAnAssignment { return "the line is not an assignment" }
+        case ProblemKind.NulByte { return "the value holds a NUL byte" }
+        case ProblemKind.NameTooLong { return "the name is too long" }
+        case ProblemKind.UnterminatedQuote { return "a quote is not closed" }
+        case ProblemKind.TextAfterQuote { return "text follows a closing quote" }
+    }
+}
+
+fn expansionText(problem: ExpansionProblem) -> str {
+    switch problem {
+        case ExpansionProblem.Cycle { return "the references form a cycle" }
+        case ExpansionProblem.TooDeep { return "the references are nested too deeply" }
+        case ExpansionProblem.TooLong { return "the expanded value is too long" }
+        case ExpansionProblem.Unterminated { return "a `${` is not closed" }
+        case ExpansionProblem.BadName { return "a `${` has no valid name" }
+    }
+}
+
+@test fn messagesNameThePlace() {
+    local path: String = String(".env")
+    local error: DotenvError = DotenvError.Syntax(path.clone(), 12, ProblemKind.UnterminatedQuote)
+    assert!(error.message().equals(".env:12: a quote is not closed"))
+    local all: Vec<DotenvError> = Vec<DotenvError>()
+    all.push(DotenvError.Missing(String("A")))
+    all.push(DotenvError.Invalid(String("B"), String("an integer")))
+    local several: DotenvError = DotenvError.Several(all)
+    assert!(several.message().equals("A is not set\nB is not an integer"))
+}
